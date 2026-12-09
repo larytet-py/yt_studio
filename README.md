@@ -1,4 +1,4 @@
-# yt_studio - Blue Donkey Trader video generator
+# yt_studio - video generator
 
 Generates a YouTube-ready MP4 from a script markdown file using Microsoft Edge neural TTS, chart images, and a soft (muxed) English subtitle track.
 

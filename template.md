@@ -1,4 +1,4 @@
-# Blue Donkey Trader - Weekly Video Template (2-5 min)
+# Weekly Video Template (2-5 min)
 
 ---
 

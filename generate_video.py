@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generate a YouTube-ready MP4 from a Blue Donkey Trader script.md.
+Generate a YouTube-ready MP4 from a script.md.
 
 Parses *[Show: ...]* directives to switch charts/screenshots, generates
 TTS speech for all > "..." blockquotes, burns English subtitles, and
