@@ -13,7 +13,8 @@ Usage:
 
 Options:
     --title     Video title (required when uploading; omit with --video-id)
-    --srt       SRT subtitle file to upload after the video
+    --srt       SRT subtitle file (default: <video>.srt next to the video; required)
+    --thumbnail Thumbnail image (default: thumbnail.png next to the video; required)
     --privacy   unlisted | private | public  (default: public)
     --video-id  Skip upload; add captions to this existing video ID instead
     --secrets   Path to client_secrets.json  (default: .client_secrets.json next to this script)
@@ -41,6 +42,7 @@ SCOPES = [
     "https://www.googleapis.com/auth/youtube.force-ssl",
 ]
 HERE = Path(__file__).parent
+MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
 
 
 def read_mp4_title(video_path: Path) -> str | None:
@@ -125,9 +127,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Upload video to YouTube")
     parser.add_argument("video", nargs="?", help="Path to MP4 file (omit with --video-id to add captions only)")
     parser.add_argument("--title", help="Video title (required unless --video-id is used)")
-    parser.add_argument("--srt", help="SRT subtitle file to upload")
+    parser.add_argument("--srt", help="SRT subtitle file (default: <video>.srt next to the video)")
     parser.add_argument("--privacy", default="public", choices=["unlisted", "private", "public"])
-    parser.add_argument("--thumbnail", help="PNG thumbnail image to upload (requires verified YouTube account)")
+    parser.add_argument("--thumbnail", help="Thumbnail image (default: thumbnail.png next to the video; requires verified YouTube account)")
     parser.add_argument("--video-id", help="Existing YouTube video ID - skip upload and add captions only")
     parser.add_argument("--secrets", default=str(HERE / ".client_secrets.json"))
     parser.add_argument("--token", default=str(HERE / ".youtube_token.json"))
@@ -136,6 +138,24 @@ def main() -> None:
     secrets_path = Path(args.secrets)
     if not secrets_path.exists():
         print(f"Error: {secrets_path} not found", file=sys.stderr)
+        sys.exit(1)
+
+    # Resolve and validate the thumbnail and subtitle files BEFORE uploading anything.
+    # With a new upload they default to files next to the video; with --video-id only
+    # explicitly given files are used.
+    srt_path = Path(args.srt) if args.srt else None
+    thumbnail_path = Path(args.thumbnail) if args.thumbnail else None
+    if not args.video_id and args.video:
+        video_p = Path(args.video)
+        srt_path = srt_path or video_p.with_suffix(".srt")
+        thumbnail_path = thumbnail_path or video_p.with_name("thumbnail.png")
+
+    missing = [str(f) for f in (srt_path, thumbnail_path) if f is not None and not f.exists()]
+    if missing:
+        print("Error: required file(s) not found: " + ", ".join(missing), file=sys.stderr)
+        sys.exit(1)
+    if thumbnail_path is not None and thumbnail_path.stat().st_size > MAX_THUMBNAIL_BYTES:
+        print(f"Error: {thumbnail_path} is over 2 MB, YouTube will reject it", file=sys.stderr)
         sys.exit(1)
 
     creds = get_credentials(secrets_path, Path(args.token))
@@ -159,21 +179,13 @@ def main() -> None:
         print(f"Title: {title}")
         video_id = upload_video(youtube, video_path, title, args.privacy)
 
-    if args.thumbnail:
-        thumbnail_path = Path(args.thumbnail)
-        if thumbnail_path.exists():
-            upload_thumbnail(youtube, video_id, thumbnail_path)
-        else:
-            print(f"Warning: thumbnail {thumbnail_path} not found, skipping")
+    if thumbnail_path is not None:
+        upload_thumbnail(youtube, video_id, thumbnail_path)
 
-    if args.srt:
-        srt_path = Path(args.srt)
-        if srt_path.exists():
-            # YouTube needs a moment before accepting caption uploads
-            time.sleep(3)
-            upload_captions(youtube, video_id, srt_path)
-        else:
-            print(f"Warning: SRT file {srt_path} not found, skipping captions")
+    if srt_path is not None:
+        # YouTube needs a moment before accepting caption uploads
+        time.sleep(3)
+        upload_captions(youtube, video_id, srt_path)
 
     print(f"\nDone. Video ID: {video_id}")
     print(f"Studio: https://studio.youtube.com/video/{video_id}/edit")
