@@ -52,7 +52,8 @@ class Segment:
     text: str           # spoken by TTS
     subtitle_text: str  # shown in SRT subtitles (defaults to text)
     slide_title: str = ""                              # set when part of a *[Slide: ...]*
-    slide_lines: list[str] = field(default_factory=list)  # all slide lines; revealed one per step
+    slide_lines: list[str] = field(default_factory=list)  # slide lines (all, or those visible so far)
+    slide_split: bool = True  # True: audio split evenly across lines; False: one step, lines as given
 
 
 def parse_title(md_path: Path) -> str | None:
@@ -86,11 +87,19 @@ def parse_script(md_path: Path) -> list[Segment]:
     current_hint = ""
     slide: Segment | None = None  # slide segment being collected
 
+    voiced: list[Segment] = []  # per-bullet voiced steps of the current slide
+
     def close_slide() -> None:
-        nonlocal slide
-        if slide is not None and slide.text and slide.slide_lines:
-            segments.append(slide)
+        nonlocal slide, voiced
+        if slide is not None:
+            if voiced:
+                # unvoiced trailing bullets appear with the last step
+                voiced[-1].slide_lines = list(slide.slide_lines)
+                segments.extend(voiced)
+            elif slide.text and slide.slide_lines:
+                segments.append(slide)
         slide = None
+        voiced = []
 
     for raw in md_path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -110,7 +119,18 @@ def parse_script(md_path: Path) -> list[Segment]:
         if slide is not None:
             m = re.match(r"^[-*]\s+(.+)", line)
             if m:
-                slide.slide_lines.append(m.group(1).strip())
+                body = m.group(1).strip()
+                # optional narration at the end: *[Voice over ...]* or [Voice over ...] or [...]
+                vm = re.match(r"(?i)^(.*?)\s*\*?\[(?:(?:voice\s*over|voiceover|voide|vo)\s*:?\s+)?([^\[\]]+)\]\*?$", body)
+                if vm and vm.group(1):
+                    bullet, voice = vm.group(1).strip(), clean_for_tts(vm.group(2))
+                    slide.slide_lines.append(bullet)
+                    voiced.append(Segment(
+                        image_hint="", text=voice, subtitle_text=voice,
+                        slide_title=slide.slide_title,
+                        slide_lines=list(slide.slide_lines), slide_split=False))
+                else:
+                    slide.slide_lines.append(body)
                 continue
 
         m = re.match(r"^>\s*(.*)", line)
@@ -126,7 +146,12 @@ def parse_script(md_path: Path) -> list[Segment]:
                 tts = clean_for_tts(txt)
                 srt = tts
             if tts:
-                if slide is not None:
+                if slide is not None and voiced:
+                    voiced.append(Segment(
+                        image_hint="", text=tts, subtitle_text=srt,
+                        slide_title=slide.slide_title,
+                        slide_lines=list(slide.slide_lines), slide_split=False))
+                elif slide is not None:
                     # all narration of a slide is one audio piece
                     slide.text = f"{slide.text} {tts}".strip()
                     slide.subtitle_text = f"{slide.subtitle_text} {srt}".strip()
@@ -470,7 +495,13 @@ async def main() -> None:
                     rewrite_srt_text(srt, seg.subtitle_text)
                 dur = audio_duration(audio)
 
-            if seg.slide_title:
+            if seg.slide_title and not seg.slide_split:
+                img = render_slide(seg.slide_title, seg.slide_lines, tmp / f"slide_{i:03d}.png")
+                last_image = img
+                print(f"  slide: {seg.slide_title!r}, {len(seg.slide_lines)} lines  duration: {dur:.1f}s")
+                build_clip(img, audio, clip, dur)
+                clips.append(clip)
+            elif seg.slide_title:
                 # one audio piece, split evenly across steps; step k shows lines[:k+1]
                 n = len(seg.slide_lines)
                 step = dur / n
