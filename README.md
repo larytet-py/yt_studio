@@ -119,3 +119,4 @@ See `template.md` for the full weekly template. Key conventions:
 - `*[Show: GDX daily chart]*` - switches the background image for the next spoken segment
 - `> "Spoken text here."` - narrated text (one or more blockquotes per image segment)
 - Markdown bold (`**text**`) is stripped before TTS
+- `*[Slide: Title]*` - starts a dark text slide. Put the slide text as `- bullet` lines and the narration as `>` lines. The slide's narration is one audio piece, split evenly across the bullets: step 1 shows the first bullet, step 2 the first two, and so on. Bullet text is displayed only, never narrated. The slide ends at the next `*[Show: ...]*` or `*[Slide: ...]*`.

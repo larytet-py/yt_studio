@@ -28,12 +28,13 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 import edge_tts
 import httpx
+from PIL import Image, ImageDraw, ImageFont
 
 VIDEO_W = 1920
 VIDEO_H = 1080
@@ -50,6 +51,8 @@ class Segment:
     image_hint: str
     text: str           # spoken by TTS
     subtitle_text: str  # shown in SRT subtitles (defaults to text)
+    slide_title: str = ""                              # set when part of a *[Slide: ...]*
+    slide_lines: list[str] = field(default_factory=list)  # all slide lines; revealed one per step
 
 
 def parse_title(md_path: Path) -> str | None:
@@ -81,14 +84,34 @@ def parse_script(md_path: Path) -> list[Segment]:
     """
     segments: list[Segment] = []
     current_hint = ""
+    slide: Segment | None = None  # slide segment being collected
+
+    def close_slide() -> None:
+        nonlocal slide
+        if slide is not None and slide.text and slide.slide_lines:
+            segments.append(slide)
+        slide = None
 
     for raw in md_path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
 
         m = re.match(r"^\*\[Show:\s*(.+?)\]\*$", line)
         if m:
+            close_slide()
             current_hint = m.group(1)
             continue
+
+        m = re.match(r"^\*\[Slide:\s*(.+?)\]\*$", line)
+        if m:
+            close_slide()
+            slide = Segment(image_hint="", text="", subtitle_text="", slide_title=m.group(1))
+            continue
+
+        if slide is not None:
+            m = re.match(r"^[-*]\s+(.+)", line)
+            if m:
+                slide.slide_lines.append(m.group(1).strip())
+                continue
 
         m = re.match(r"^>\s*(.*)", line)
         if m:
@@ -103,8 +126,14 @@ def parse_script(md_path: Path) -> list[Segment]:
                 tts = clean_for_tts(txt)
                 srt = tts
             if tts:
-                segments.append(Segment(image_hint=current_hint, text=tts, subtitle_text=srt))
+                if slide is not None:
+                    # all narration of a slide is one audio piece
+                    slide.text = f"{slide.text} {tts}".strip()
+                    slide.subtitle_text = f"{slide.subtitle_text} {srt}".strip()
+                else:
+                    segments.append(Segment(image_hint=current_hint, text=tts, subtitle_text=srt))
 
+    close_slide()
     return segments
 
 
@@ -153,6 +182,75 @@ def find_image(hint: str, folder: Path) -> Optional[Path]:
 
     return None
 
+
+
+SLIDE_BG = (15, 20, 25)
+SLIDE_ACCENT = (86, 182, 255)
+SLIDE_TEXT = (240, 244, 248)
+SLIDE_DIM = (125, 138, 152)
+FONT_BOLD_CANDIDATES = (
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+)
+FONT_REG_CANDIDATES = (
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
+
+def _font(candidates: tuple[str, ...], size: int) -> ImageFont.FreeTypeFont:
+    for c in candidates:
+        if os.path.exists(c):
+            return ImageFont.truetype(c, size)
+    return ImageFont.load_default(size)
+
+
+def _wrap(draw: ImageDraw.ImageDraw, text: str, font, max_w: int) -> list[str]:
+    words, lines, cur = text.split(), [], ""
+    for w in words:
+        trial = f"{cur} {w}".strip()
+        if cur and draw.textlength(trial, font=font) > max_w:
+            lines.append(cur)
+            cur = w
+        else:
+            cur = trial
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def render_slide(title: str, lines: list[str], out: Path) -> Path:
+    """Dark slide: title on top, bullet lines below; the newest line is highlighted."""
+    img = Image.new("RGB", (VIDEO_W, VIDEO_H), SLIDE_BG)
+    d = ImageDraw.Draw(img)
+    margin = 140
+    title_font = _font(FONT_BOLD_CANDIDATES, 84)
+    body_size = 56 if len(lines) <= 6 else 44
+    body_font = _font(FONT_REG_CANDIDATES, body_size)
+    bold_font = _font(FONT_BOLD_CANDIDATES, body_size)
+
+    y = 110
+    for tl in _wrap(d, title, title_font, VIDEO_W - 2 * margin):
+        d.text((margin, y), tl, font=title_font, fill=SLIDE_TEXT)
+        y += 100
+    d.rectangle((margin, y + 10, margin + 220, y + 16), fill=SLIDE_ACCENT)
+    y += 70
+
+    indent = 60
+    line_h = int(body_size * 1.3)
+    gap = int(body_size * 0.5)
+    for i, text in enumerate(lines):
+        newest = i == len(lines) - 1
+        font = bold_font if newest else body_font
+        color = SLIDE_TEXT if newest else SLIDE_DIM
+        d.ellipse((margin, y + body_size * 0.4, margin + 18, y + body_size * 0.4 + 18),
+                  fill=SLIDE_ACCENT if newest else SLIDE_DIM)
+        for wl in _wrap(d, text, font, VIDEO_W - 2 * margin - indent):
+            d.text((margin + indent, y), wl, font=font, fill=color)
+            y += line_h
+        y += gap
+    img.save(out)
+    return out
 
 
 def secs_to_srt_ts(secs: float) -> str:
@@ -229,18 +327,19 @@ def make_blank(path: Path) -> Path:
     return path
 
 
-def build_clip(image: Path, audio: Path, out: Path, duration: float) -> None:
+def build_clip(image: Path, audio: Path, out: Path, duration: float, start: float = 0.0,
+               pad: float = 0.5) -> None:
     vf = (
         f"scale={VIDEO_W}:{VIDEO_H}:force_original_aspect_ratio=decrease,"
         f"pad={VIDEO_W}:{VIDEO_H}:(ow-iw)/2:(oh-ih)/2:black"
     )
-    total = duration + 0.5
+    total = duration + pad
     print(f"  encoding {total:.1f}s...", flush=True)
     proc = subprocess.Popen(
         [
             "ffmpeg", "-y",
             "-loop", "1", "-i", str(image),
-            "-i", str(audio),
+            "-ss", f"{start:.3f}", "-i", str(audio),
             "-vf", vf,
             "-c:v", "libx264", "-preset", "fast", "-crf", "22",
             "-c:a", "aac", "-b:a", "128k",
@@ -371,15 +470,30 @@ async def main() -> None:
                     rewrite_srt_text(srt, seg.subtitle_text)
                 dur = audio_duration(audio)
 
-            img = find_image(seg.image_hint, folder)
-            if img:
+            if seg.slide_title:
+                # one audio piece, split evenly across steps; step k shows lines[:k+1]
+                n = len(seg.slide_lines)
+                step = dur / n
+                print(f"  slide: {seg.slide_title!r}, {n} steps of {step:.1f}s")
+                for k in range(n):
+                    img = render_slide(seg.slide_title, seg.slide_lines[:k + 1],
+                                       tmp / f"slide_{i:03d}_{k:02d}.png")
+                    sub = tmp / f"clip_{i:03d}_{k:02d}.mp4"
+                    last = k == n - 1
+                    build_clip(img, audio, sub, step if not last else dur - step * k,
+                               start=step * k, pad=0.5 if last else 0.0)
+                    clips.append(sub)
                 last_image = img
-                print(f"  image: {img.name}  duration: {dur:.1f}s")
             else:
-                print(f"  image: {last_image.name} (fallback)  duration: {dur:.1f}s")
+                img = find_image(seg.image_hint, folder)
+                if img:
+                    last_image = img
+                    print(f"  image: {img.name}  duration: {dur:.1f}s")
+                else:
+                    print(f"  image: {last_image.name} (fallback)  duration: {dur:.1f}s")
 
-            build_clip(last_image, audio, clip, dur)
-            clips.append(clip)
+                build_clip(last_image, audio, clip, dur)
+                clips.append(clip)
             srt_entries.append((srt, dur + 0.5))
 
         print(f"\nConcatenating {len(clips)} clips...")

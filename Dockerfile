@@ -10,6 +10,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 COPY generate_video.py .
-RUN pip install --no-cache-dir "edge-tts>=6.1.0" "httpx>=0.27"
+RUN pip install --no-cache-dir "edge-tts>=6.1.0" "httpx>=0.27" "Pillow>=10"
 
 ENTRYPOINT ["python", "generate_video.py"]
