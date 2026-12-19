@@ -17,6 +17,7 @@ Image naming (place files next to script.md):
     IWM_daily.png      matched by hints containing "IWM"
     VXX_daily.png      matched by hints containing "VXX"
     TLT_daily.png      matched by hints containing "TLT"
+    NVDA_daily.png     matched by hints containing "NVDA"
     (PNG, JPG, JPEG all accepted)
 """
 
@@ -42,7 +43,7 @@ DEFAULT_VOICE = "en-US-GuyNeural"
 DEFAULT_11LABS_VOICE = "VNp7TCmzjvl4d8J84w0p"  # Arkady
 # "Ifu36BnEjjIY932etsqk"  # Nate
 # "zrXF647lBHWnZw1DpFti"  # Brian Carmichael - Natural, Warm, Podcast Voice
-TICKERS = ["GDX", "IWM", "VXX", "TLT"]
+TICKERS = ["GDX", "IWM", "VXX", "TLT", "NVDA"]
 IMAGE_EXTS = (".png", ".jpg", ".jpeg")
 
 
@@ -120,13 +121,18 @@ def parse_script(md_path: Path) -> list[Segment]:
             m = re.match(r"^[-*]\s+(.+)", line)
             if m:
                 body = m.group(1).strip()
+                # optional subtitle at the very end: *[Subtitle ...]* (exact figures; the voice may round)
+                sub = None
+                sm = re.match(r"(?i)^(.*?)\s*\*?\[subtitles?\s+([^\[\]]+)\]\*?\s*$", body)
+                if sm:
+                    body, sub = sm.group(1).strip(), clean_for_tts(sm.group(2))
                 # optional narration at the end: *[Voice over ...]* or [Voice over ...] or [...]
                 vm = re.match(r"(?i)^(.*?)\s*\*?\[(?:(?:voice\s*over|voiceover|voide|vo)\s*:?\s+)?([^\[\]]+)\]\*?$", body)
                 if vm and vm.group(1):
                     bullet, voice = vm.group(1).strip(), clean_for_tts(vm.group(2))
                     slide.slide_lines.append(bullet)
                     voiced.append(Segment(
-                        image_hint="", text=voice, subtitle_text=voice,
+                        image_hint="", text=voice, subtitle_text=sub or voice,
                         slide_title=slide.slide_title,
                         slide_lines=list(slide.slide_lines), slide_split=False))
                 else:
